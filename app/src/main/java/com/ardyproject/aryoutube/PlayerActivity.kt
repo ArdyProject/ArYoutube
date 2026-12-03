@@ -1,7 +1,6 @@
 package com.ardyproject.aryoutube
 
 import android.annotation.SuppressLint
-import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -177,7 +176,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // orientasi bebas — user yang putar
     }
 
     /** Cadangan: embed YouTube (bisa ada iklan) supaya tetap bisa nonton jika Piped down. */
@@ -257,7 +256,7 @@ class PlayerActivity : AppCompatActivity() {
             "Mode cadangan: embed YouTube (instance Piped sedang bermasalah)",
             Toast.LENGTH_LONG
         ).show()
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // orientasi bebas — user yang putar
     }
 
     private fun releasePlayer() {

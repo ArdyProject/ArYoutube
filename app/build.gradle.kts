@@ -11,8 +11,8 @@ android {
         applicationId = "com.ardyproject.aryoutube"
         minSdk = 24
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.1.1"
+        versionCode = 9
+        versionName = "2.1.2"
     }
 
     buildTypes {
