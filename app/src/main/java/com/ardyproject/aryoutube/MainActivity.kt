@@ -173,12 +173,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.badgeAdShield.setOnClickListener {
-            Toast.makeText(this, "Mode Piped: zero ads (stream via API)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Mode Piped: tanpa iklan (via API)", Toast.LENGTH_SHORT).show()
         }
         binding.tvBlockedCount.text = "∞"
 
         binding.btnBgPlay.setOnClickListener {
-            Toast.makeText(this, "Audio background: gunakan player native", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Audio latar: pakai player native", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnDevInfo.setOnClickListener { maybeShowDeveloperPopup(true) }
