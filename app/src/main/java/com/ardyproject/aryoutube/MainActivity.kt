@@ -54,11 +54,36 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS_NAME = "aryoutube_prefs"
         private const val KEY_SKIP_DEV_POPUP = "skip_dev_popup_forever"
-        private const val HOME_URL = "https://m.youtube.com/"
-        private const val EXPLORE_URL = "https://m.youtube.com/feed/explore"
-        private const val SHORTS_URL = "https://m.youtube.com/shorts"
-        private const val SUBS_URL = "https://m.youtube.com/feed/subscriptions"
-        private const val LIBRARY_URL = "https://m.youtube.com/feed/library"
+        // Piped frontend — no YouTube ads. Playback goes through PlayerActivity + Piped API.
+        private const val PIPED_WEB = "https://piped.video"
+        private const val HOME_URL = "$PIPED_WEB/"
+        private const val EXPLORE_URL = "$PIPED_WEB/trending"
+        private const val SHORTS_URL = "$PIPED_WEB/trending"
+        private const val SUBS_URL = "$PIPED_WEB/feed"
+        private const val LIBRARY_URL = "$PIPED_WEB/"
+    }
+
+    private fun openNativePlayer(videoId: String, title: String? = null) {
+        val i = Intent(this, PlayerActivity::class.java).apply {
+            putExtra(PlayerActivity.EXTRA_VIDEO_ID, videoId)
+            if (!title.isNullOrBlank()) putExtra(PlayerActivity.EXTRA_TITLE, title)
+        }
+        startActivity(i)
+    }
+
+    private fun tryHandleVideoUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val id = PipedClient.extractVideoId(url) ?: return false
+        // Only intercept explicit watch / youtube links — let Piped browse pages load normally
+        val lower = url.lowercase()
+        val isWatch = lower.contains("/watch") ||
+            lower.contains("youtu.be/") ||
+            lower.contains("/shorts/") ||
+            lower.contains("youtube.com/watch") ||
+            lower.contains("m.youtube.com/watch")
+        if (!isWatch) return false
+        openNativePlayer(id)
+        return true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,7 +100,9 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
 
         val startUrl = intent?.data?.toString() ?: HOME_URL
-        binding.webView.loadUrl(startUrl)
+        if (!tryHandleVideoUrl(startUrl)) {
+            binding.webView.loadUrl(startUrl)
+        }
 
         mainHandler.postDelayed({ dismissLoadingScreen() }, 1700L)
     }
@@ -83,7 +110,9 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.data?.toString()?.let { url ->
-            binding.webView.loadUrl(url)
+            if (!tryHandleVideoUrl(url)) {
+                binding.webView.loadUrl(url)
+            }
         }
     }
 
@@ -181,6 +210,21 @@ class MainActivity : AppCompatActivity() {
 
         binding.webView.webViewClient = object : WebViewClient() {
 
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString()
+                if (tryHandleVideoUrl(url)) return true
+                return false
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                if (tryHandleVideoUrl(url)) return true
+                return false
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -199,15 +243,17 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 binding.webProgressBar.visibility = View.VISIBLE
-                view?.evaluateJavascript(AdBlockEngine.INJECTION_SCRIPT, null)
+                // If Piped navigated to a watch page without full URL override, catch it
+                if (tryHandleVideoUrl(url)) {
+                    view?.stopLoading()
+                    return
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 binding.webProgressBar.visibility = View.GONE
                 binding.swipeRefresh.isRefreshing = false
-                view?.evaluateJavascript(AdBlockEngine.INJECTION_SCRIPT, null)
-                // Re-apply hardware layer after page load (some devices reset it)
                 view?.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 dismissLoadingScreen()
             }
@@ -328,7 +374,8 @@ class MainActivity : AppCompatActivity() {
         if (query.isEmpty()) return
         hideKeyboard()
         val encoded = URLEncoder.encode(query, "UTF-8")
-        binding.webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
+        // Search via Piped (ad-free)
+        binding.webView.loadUrl("$PIPED_WEB/results?search_query=$encoded")
     }
 
     private fun hideKeyboard() {
@@ -340,11 +387,11 @@ class MainActivity : AppCompatActivity() {
     private fun setupCategoryChips() {
         val chips = listOf(
             binding.chipAll to HOME_URL,
-            binding.chipMusic to "https://m.youtube.com/results?search_query=musik+terbaru",
-            binding.chipGaming to "https://m.youtube.com/gaming",
-            binding.chipTech to "https://m.youtube.com/results?search_query=teknologi+gadget",
-            binding.chipNews to "https://m.youtube.com/results?search_query=berita+terkini",
-            binding.chipLive to "https://m.youtube.com/results?search_query=live+streaming"
+            binding.chipMusic to "$PIPED_WEB/results?search_query=musik+terbaru",
+            binding.chipGaming to "$PIPED_WEB/results?search_query=gaming",
+            binding.chipTech to "$PIPED_WEB/results?search_query=teknologi+gadget",
+            binding.chipNews to "$PIPED_WEB/results?search_query=berita+terkini",
+            binding.chipLive to "$PIPED_WEB/results?search_query=live+streaming"
         )
 
         chips.forEach { (chipView, targetUrl) ->

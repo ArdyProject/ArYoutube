@@ -1,17 +1,29 @@
-# Aryoutube — Ad-Free Android Streaming Client (v1.0.2)
+# Aryoutube v2.0.0 — Piped (zero ads)
 
-![Banner AR](art/banner_ar.png)
+Klien streaming berbasis **Piped API + ExoPlayer**.
 
-**Aryoutube** adalah aplikasi klien streaming YouTube ringan berbasis Android Kotlin dengan antarmuka kustom **Banner AR** & **Floating Glass Dock**, pemblokir iklan jaringan real-time, auto-skipper iklan video, animasi spectrum loading screen, dan mode audio latar belakang.
+## Kenapa v2?
+WebView `m.youtube.com` selalu bisa di-inject iklan dari server YouTube.
+v2 pindah ke arsitektur **NewPipe-style**:
 
-## Pembaruan di v1.0.2
-- **Fix black screen video player:** WebView memakai hardware layer (`LAYER_TYPE_HARDWARE`), User-Agent Chrome 131, `getDefaultVideoPoster` solid black (bukan transparent 1x1), dan activity-level `hardwareAccelerated="true"`.
-- **Ad skip aman:** Script injeksi tidak lagi memaksa `video.currentTime = duration` / `playbackRate = 16` pada video utama (penyebab utama black screen permanen). Hanya klik tombol Skip + mute/speed ringan saat class `ad-showing` terdeteksi.
-- **CDN whitelist lebih ketat:** request ke `googlevideo`, `gvt1`, `ytimg`, `ggpht`, dll. tidak pernah diblokir.
+1. **Browse** lewat frontend [Piped](https://piped.video) (tanpa iklan YouTube)
+2. **Play** lewat **ExoPlayer** + stream dari Piped API (`/streams/{videoId}`)
 
-## Pembaruan di v1.0.1
-- **Perbaikan Workflow GitHub Actions (`.github/workflows/build.yml`):** Menghapus `android-actions/setup-android@v3` yang gagal di runner `ubuntu-26.04` (Node.js 24) dan menggantinya dengan `sdkmanager` bawaan `$ANDROID_HOME` untuk `platforms;android-34` dan `build-tools;34.0.0`.
-- **Perbaikan Pemutar Video (`AdBlockEngine.kt` & `MainActivity.kt`):** Mengecualikan aliran video/gambar `googlevideo.com`, `ytimg.com`, dan `ggpht.com` dari pemblokiran request serta menambahkan `getDefaultVideoPoster()`.
+Tidak ada pre-roll / mid-roll YouTube.
 
----
-**Developer:** ARDY LASRO GANDA SIHOMBING (`GitHub: ArdyProject`)
+## Alur
+- Buka app → trending/search di Piped
+- Tap video → `PlayerActivity` ambil stream dari instance Piped (fallback multi-instance)
+- Putar dengan ExoPlayer (progressive / HLS / DASH / video+audio merge)
+
+## Instance API (otomatis fallback)
+- pipedapi.kavin.rocks
+- pipedapi.leptons.xyz
+- pipedapi.adminforge.de
+- pipedapi.nosebs.ru
+- api.piped.private.coffee
+
+## Build
+Android Studio → Sync Gradle → Run.
+
+**Developer:** ArdyProject
