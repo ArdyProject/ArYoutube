@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aryoutube</string>
+    <string name="brand_tag">AR STREAM</string>
+    <string name="search_hint">Cari video, musik, atau channel…</string>
+    <string name="loading_title">ARYOUTUBE</string>
+    <string name="loading_subtitle">Menyiapkan ruang tonton bebas iklan…</string>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_explore">Jelajah</string>
+    <string name="nav_shorts">Shorts</string>
+    <string name="nav_subs">Langganan</string>
+    <string name="nav_library">Koleksi</string>
+    <string name="dev_title">Aryoutube • Ad-Free Client</string>
+    <string name="dev_author">ARDY LASRO GANDA SIHOMBING</string>
+    <string name="dev_github">GitHub: ArdyProject</string>
+    <string name="dev_desc">Klien streaming ringan dengan pemblokir iklan jaringan, auto-skip iklan video, pemutar layar penuh otomatis, dan mode audio latar belakang.</string>
+    <string name="dev_skip_forever">Jangan tampilkan lagi</string>
+    <string name="dev_close">Mulai Menonton</string>
+</resources>
