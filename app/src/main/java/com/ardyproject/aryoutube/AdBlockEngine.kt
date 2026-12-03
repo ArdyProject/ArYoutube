@@ -27,7 +27,10 @@ object AdBlockEngine {
         "adclick.g.doubleclick.net",
         "ade.googlesyndication.com",
         "fundingchoicesmessages.google.com",
-        "www.google.com" // only when path is ad-related (checked below)
+        "pagead2.googleadservices.com",
+        "googleads4.g.doubleclick.net",
+        "partnerad.l.doubleclick.net",
+        "static.googleadsserving.cn"
     )
 
     private val blockedPathKeywords = listOf(
@@ -42,12 +45,16 @@ object AdBlockEngine {
         "/pagead/adview",
         "/pagead/conversion",
         "/youtubei/v1/player/ad_break",
-        "/youtubei/v1/log_event",
         "adformat=",
         "adunit",
         "/ad_break",
         "get_midroll_info",
-        "/api/stats/qoe?adformat"
+        "/api/stats/qoe?adformat",
+        "/pcs/view",
+        "/pagead/gen_204",
+        "oad=1",
+        "&ad_",
+        "ctier=L"
     )
 
     fun isAdRequest(uri: Uri): Boolean {
@@ -55,7 +62,7 @@ object AdBlockEngine {
         val full = uri.toString().lowercase()
         val path = (uri.path ?: "").lowercase()
 
-        // Never block media / CDN / player infrastructure (black screen if blocked)
+        // Never block media / CDN / player core
         if (host.endsWith("googlevideo.com") ||
             host.endsWith("ytimg.com") ||
             host.endsWith("ggpht.com") ||
@@ -64,18 +71,17 @@ object AdBlockEngine {
             host.contains("googlevideo") ||
             host.endsWith("gvt1.com") ||
             host.endsWith("wide-youtube.l.google.com") ||
-            host.endsWith("jnn-pa.googleapis.com")
+            host.endsWith("jnn-pa.googleapis.com") ||
+            host.endsWith("youtubei.googleapis.com")
         ) {
             return false
         }
 
-        // youtube.com / youtu.be: only block known ad paths
         if (host.endsWith("youtube.com") || host.endsWith("youtu.be") || host.endsWith("youtube-nocookie.com")) {
             if (blockedPathKeywords.any { full.contains(it) }) return true
             return false
         }
 
-        // google.com only if clearly ad-related path
         if (host == "www.google.com" || host == "google.com") {
             return path.contains("/pagead") || path.contains("/aclk") || full.contains("adurl=")
         }
@@ -97,11 +103,135 @@ object AdBlockEngine {
         )
     }
 
+    /**
+     * Injected early. Goals:
+     * 1) Strip ad payloads from player JSON (ytInitialPlayerResponse + fetch/XHR)
+     * 2) Nuke ad DOM nodes
+     * 3) Auto-skip / speed through any remaining pre-roll without breaking main video
+     * 4) Keep sticky mini-player on scroll
+     */
     val INJECTION_SCRIPT: String = """
         (function() {
             if (window.__aryoutubeInjected) return;
             window.__aryoutubeInjected = true;
 
+            /* ===== 1. Strip ads from player JSON ===== */
+            function stripAdsFromPlayer(obj) {
+                if (!obj || typeof obj !== 'object') return obj;
+                try {
+                    if (obj.adPlacements) obj.adPlacements = [];
+                    if (obj.playerAds) obj.playerAds = [];
+                    if (obj.adSlots) obj.adSlots = [];
+                    if (obj.adBreakHeartbeatParams) delete obj.adBreakHeartbeatParams;
+                    if (obj.playbackTracking) {
+                        delete obj.playbackTracking.videostatsExponentialRealtimeBaseUrl;
+                    }
+                    if (obj.playerConfig && obj.playerConfig.audioConfig) {
+                        // keep audio config
+                    }
+                    // nested playerResponse
+                    if (obj.playerResponse) stripAdsFromPlayer(obj.playerResponse);
+                    if (obj.response && obj.response.playerResponse) stripAdsFromPlayer(obj.response.playerResponse);
+                    // streamingData stays intact
+                } catch (e) {}
+                return obj;
+            }
+
+            function stripAdsFromText(text) {
+                if (!text || typeof text !== 'string') return text;
+                if (text.indexOf('adPlacements') === -1 && text.indexOf('playerAds') === -1) return text;
+                try {
+                    var data = JSON.parse(text);
+                    stripAdsFromPlayer(data);
+                    return JSON.stringify(data);
+                } catch (e) {
+                    // regex fallback for partial JSON
+                    try {
+                        text = text.replace(/"adPlacements"\s*:\s*\[[\s\S]*?\]/g, '"adPlacements":[]');
+                        text = text.replace(/"playerAds"\s*:\s*\[[\s\S]*?\]/g, '"playerAds":[]');
+                        text = text.replace(/"adSlots"\s*:\s*\[[\s\S]*?\]/g, '"adSlots":[]');
+                    } catch (e2) {}
+                    return text;
+                }
+            }
+
+            // Wipe initial bootstrap data as soon as it appears
+            function wipeInitial() {
+                try {
+                    if (window.ytInitialPlayerResponse) {
+                        stripAdsFromPlayer(window.ytInitialPlayerResponse);
+                    }
+                    if (window.ytInitialData) {
+                        // remove promoted / ad renderers from browse data if present
+                        try {
+                            var s = JSON.stringify(window.ytInitialData);
+                            if (s.indexOf('adPlacements') !== -1 || s.indexOf('promoted') !== -1) {
+                                s = s.replace(/"adPlacements"\s*:\s*\[[\s\S]*?\]/g, '"adPlacements":[]');
+                                window.ytInitialData = JSON.parse(s);
+                            }
+                        } catch (e) {}
+                    }
+                } catch (e) {}
+            }
+            wipeInitial();
+            var wipeTimer = setInterval(wipeInitial, 200);
+            setTimeout(function() { clearInterval(wipeTimer); }, 8000);
+
+            // Hook fetch
+            try {
+                var _fetch = window.fetch;
+                window.fetch = function() {
+                    var args = arguments;
+                    var url = '';
+                    try {
+                        url = (typeof args[0] === 'string') ? args[0] : (args[0] && args[0].url) || '';
+                    } catch (e) {}
+                    return _fetch.apply(this, args).then(function(resp) {
+                        var u = (url || resp.url || '').toLowerCase();
+                        if (u.indexOf('/youtubei/') !== -1 || u.indexOf('player') !== -1) {
+                            return resp.clone().text().then(function(t) {
+                                var cleaned = stripAdsFromText(t);
+                                return new Response(cleaned, {
+                                    status: resp.status,
+                                    statusText: resp.statusText,
+                                    headers: resp.headers
+                                });
+                            }).catch(function() { return resp; });
+                        }
+                        return resp;
+                    });
+                };
+            } catch (e) {}
+
+            // Hook XHR
+            try {
+                var _open = XMLHttpRequest.prototype.open;
+                var _send = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__aryUrl = url || '';
+                    return _open.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function() {
+                    var xhr = this;
+                    var url = (xhr.__aryUrl || '').toLowerCase();
+                    if (url.indexOf('/youtubei/') !== -1 || url.indexOf('player') !== -1) {
+                        xhr.addEventListener('readystatechange', function() {
+                            if (xhr.readyState === 4 && xhr.responseText) {
+                                try {
+                                    var cleaned = stripAdsFromText(xhr.responseText);
+                                    Object.defineProperty(xhr, 'responseText', { get: function() { return cleaned; } });
+                                    try {
+                                        Object.defineProperty(xhr, 'response', { get: function() { return cleaned; } });
+                                    } catch (e) {}
+                                } catch (e) {}
+                            }
+                        });
+                    }
+                    return _send.apply(this, arguments);
+                };
+            } catch (e) {}
+
+            /* ===== 2. CSS skin + hide ads + sticky player ===== */
             const style = document.createElement('style');
             style.id = 'aryoutube-custom-skin';
             style.textContent = `
@@ -112,17 +242,14 @@ object AdBlockEngine {
                     display: none !important;
                     height: 0 !important;
                 }
-
                 html, body, ytm-app, ytm-browse, ytm-watch {
                     background-color: #090B10 !important;
                     color: #F4F7FF !important;
                 }
-
                 ytm-app {
                     padding-top: 0 !important;
                     padding-bottom: 78px !important;
                 }
-
                 ytm-rich-item-renderer,
                 ytm-video-with-context-renderer,
                 ytm-compact-video-renderer {
@@ -133,17 +260,12 @@ object AdBlockEngine {
                     padding-bottom: 8px !important;
                     overflow: hidden !important;
                 }
-
-                ytm-thumbnail-cover,
-                .video-thumbnail-img {
+                ytm-thumbnail-cover, .video-thumbnail-img {
                     border-radius: 14px !important;
                 }
-
                 #player, #player-container-id, .html5-video-player {
                     background-color: #000000 !important;
                 }
-
-                /* ===== Sticky mini player (m.youtube watch page) ===== */
                 ytm-watch #player-container-id,
                 ytm-watch .player-container,
                 ytm-watch ytm-player-container,
@@ -154,8 +276,6 @@ object AdBlockEngine {
                     z-index: 9990 !important;
                     background: #000 !important;
                 }
-
-                /* When scrolled into mini mode */
                 #player-container-id.ary-mini,
                 .player-container.ary-mini {
                     position: fixed !important;
@@ -175,18 +295,9 @@ object AdBlockEngine {
                     width: 100% !important;
                     object-fit: contain !important;
                 }
-                /* Spacer so content tidak loncat di bawah mini player */
-                #ary-sticky-spacer {
-                    display: none;
-                    width: 100%;
-                    height: 0;
-                }
-                #ary-sticky-spacer.ary-active {
-                    display: block;
-                    height: 28vh;
-                }
+                #ary-sticky-spacer { display: none; width: 100%; height: 0; }
+                #ary-sticky-spacer.ary-active { display: block; height: 28vh; }
 
-                /* ===== Ads: hide as many UI surfaces as possible ===== */
                 ytm-ad-slot-renderer,
                 ytd-ad-slot-renderer,
                 ytm-promoted-sparkles-web-renderer,
@@ -200,6 +311,8 @@ object AdBlockEngine {
                 ytm-promoted-sparkles-text-search-renderer,
                 ytd-promoted-sparkles-web-renderer,
                 ytd-in-feed-ad-layout-renderer,
+                ytm-action-companion-ad-renderer,
+                ytm-paid-content-overlay-renderer,
                 .ytp-ad-module,
                 .ytp-ad-overlay-container,
                 .ytp-ad-player-overlay,
@@ -209,12 +322,9 @@ object AdBlockEngine {
                 .ytp-ad-progress,
                 .ytp-ad-progress-list,
                 .ad-showing .ytp-ad-text,
-                .ytp-ad-skip-button-container,
-                [ad-slot-id],
-                [is-ad],
-                ytm-paid-content-overlay-renderer,
                 .ytp-paid-content-overlay,
-                ytm-action-companion-ad-renderer {
+                [ad-slot-id],
+                [is-ad] {
                     display: none !important;
                     height: 0 !important;
                     max-height: 0 !important;
@@ -225,17 +335,15 @@ object AdBlockEngine {
             `;
             (document.head || document.documentElement).appendChild(style);
 
-            /* ---------- Sticky mini player logic ---------- */
+            /* ===== 3. Sticky mini player ===== */
             let miniActive = false;
             let spacer = null;
-
             function getPlayerContainer() {
                 return document.querySelector('#player-container-id')
                     || document.querySelector('ytm-player-container')
                     || document.querySelector('.player-container')
                     || document.querySelector('#player');
             }
-
             function ensureSpacer(container) {
                 if (!spacer) {
                     spacer = document.getElementById('ary-sticky-spacer');
@@ -251,7 +359,6 @@ object AdBlockEngine {
                 }
                 return spacer;
             }
-
             function setMini(on) {
                 const container = getPlayerContainer();
                 if (!container) return;
@@ -275,31 +382,39 @@ object AdBlockEngine {
                     try { window.dispatchEvent(new Event('resize')); } catch (e) {}
                 }
             }
-
             function onScrollOrTouch() {
                 const container = getPlayerContainer();
                 if (!container) return;
                 const onWatch = /\\/watch/.test(location.pathname) || document.querySelector('ytm-watch');
-                if (!onWatch) {
-                    setMini(false);
-                    return;
-                }
-                // Threshold: setelah player hampir keluar viewport → mini
+                if (!onWatch) { setMini(false); return; }
                 const rect = container.getBoundingClientRect();
-                // Jika user scroll turun dan top player sudah melewati ~40% tingginya
                 const shouldMini = window.scrollY > Math.max(80, rect.height * 0.45) || rect.bottom < rect.height * 0.55;
                 setMini(shouldMini);
             }
-
             window.addEventListener('scroll', onScrollOrTouch, { passive: true });
             window.addEventListener('touchmove', onScrollOrTouch, { passive: true });
             setInterval(onScrollOrTouch, 400);
 
-            /* ---------- Ad cleaner + fast skip ---------- */
+            /* ===== 4. Aggressive ad killer (safe for main video) ===== */
             let handlingAd = false;
             let lastSkipAt = 0;
+            let savedRate = 1.0;
+            let savedMuted = false;
+
+            function isAdPlaying(player, video) {
+                if (!player) return false;
+                if (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) return true;
+                if (document.querySelector('.ytp-ad-player-overlay, .ytp-ad-module, .ytp-ad-text, .ytp-ad-preview-container')) return true;
+                // short duration + ad UI remnants often means pre-roll
+                if (video && isFinite(video.duration) && video.duration > 0 && video.duration <= 45) {
+                    if (document.querySelector('[class*="ad-"], [id*="ad-"]')) return true;
+                }
+                return false;
+            }
 
             function cleanAdsAndSkip() {
+                wipeInitial();
+
                 const adSelectors = [
                     'ytm-ad-slot-renderer',
                     'ytm-promoted-sparkles-web-renderer',
@@ -315,23 +430,24 @@ object AdBlockEngine {
                     '.ytp-ad-overlay-container',
                     '.ytp-ad-image-overlay',
                     '.ytp-ad-text-overlay',
-                    'ytm-action-companion-ad-renderer'
+                    'ytm-action-companion-ad-renderer',
+                    'ytm-paid-content-overlay-renderer'
                 ];
-                adSelectors.forEach(sel => {
-                    document.querySelectorAll(sel).forEach(el => {
+                adSelectors.forEach(function(sel) {
+                    document.querySelectorAll(sel).forEach(function(el) {
                         el.remove();
                         if (window.AryoutubeBridge) window.AryoutubeBridge.onAdBlocked();
                     });
                 });
 
-                const now = Date.now();
-                if (now - lastSkipAt >= 400) {
-                    const skipButtons = document.querySelectorAll(
-                        '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-overlay-close-button, .ytp-ad-skip-button-container button, button[aria-label*="Skip"], button[aria-label*="Lewati"], button[class*="skip"]'
+                var now = Date.now();
+                if (now - lastSkipAt >= 250) {
+                    var skipButtons = document.querySelectorAll(
+                        '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-overlay-close-button, .ytp-ad-skip-button-container button, button[aria-label*="Skip"], button[aria-label*="Lewati"], button[class*="skip-ad"], .ytp-ad-skip-button-text'
                     );
                     if (skipButtons.length > 0) {
                         lastSkipAt = now;
-                        skipButtons.forEach(btn => {
+                        skipButtons.forEach(function(btn) {
                             try {
                                 btn.click();
                                 if (window.AryoutubeBridge) window.AryoutubeBridge.onAdBlocked();
@@ -340,59 +456,60 @@ object AdBlockEngine {
                     }
                 }
 
-                const player = document.querySelector('.html5-video-player');
-                const video = document.querySelector('video.html5-main-video');
+                var player = document.querySelector('.html5-video-player');
+                var video = document.querySelector('video.html5-main-video') || document.querySelector('video');
                 if (player && video) {
-                    const isAd = player.classList.contains('ad-showing')
-                        || player.classList.contains('ad-interrupting')
-                        || !!document.querySelector('.ytp-ad-player-overlay, .ytp-ad-module');
-                    if (isAd) {
+                    var ad = isAdPlaying(player, video);
+                    if (ad) {
                         if (!handlingAd) {
                             handlingAd = true;
+                            savedRate = video.playbackRate || 1.0;
+                            savedMuted = video.muted;
                             if (window.AryoutubeBridge) window.AryoutubeBridge.onAdBlocked();
                         }
                         try {
-                            if (!video.muted) video.muted = true;
-                            if (video.playbackRate < 16) video.playbackRate = 16;
-                            // Seek near end only when duration known and clearly an ad (< 60s typical)
-                            if (isFinite(video.duration) && video.duration > 0 && video.duration <= 60) {
-                                if (video.currentTime < video.duration - 0.3) {
-                                    video.currentTime = Math.max(0, video.duration - 0.15);
+                            video.muted = true;
+                            video.playbackRate = 16;
+                            // Jump near end for short ad clips only
+                            if (isFinite(video.duration) && video.duration > 0 && video.duration <= 90) {
+                                if (video.currentTime < video.duration - 0.25) {
+                                    video.currentTime = Math.max(0, video.duration - 0.1);
                                 }
                             }
                         } catch (e) {}
                     } else if (handlingAd) {
                         handlingAd = false;
                         try {
-                            video.muted = false;
-                            video.playbackRate = 1.0;
+                            video.muted = savedMuted;
+                            video.playbackRate = savedRate || 1.0;
                         } catch (e) {}
                     }
                 }
             }
 
             try {
-                Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
-                Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
-                document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
+                Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+                document.addEventListener('visibilitychange', function(e) { e.stopImmediatePropagation(); }, true);
             } catch (e) {}
 
-            const observer = new MutationObserver(() => cleanAdsAndSkip());
+            var observer = new MutationObserver(function() { cleanAdsAndSkip(); });
             observer.observe(document.documentElement, { childList: true, subtree: true, attributes: false });
-            setInterval(cleanAdsAndSkip, 450);
+            setInterval(cleanAdsAndSkip, 300);
 
-            // Re-run sticky + ads after SPA navigation
-            let lastHref = location.href;
-            setInterval(() => {
+            var lastHref = location.href;
+            setInterval(function() {
                 if (location.href !== lastHref) {
                     lastHref = location.href;
                     miniActive = false;
-                    setTimeout(() => {
+                    handlingAd = false;
+                    setTimeout(function() {
+                        wipeInitial();
                         cleanAdsAndSkip();
                         onScrollOrTouch();
-                    }, 300);
+                    }, 200);
                 }
-            }, 800);
+            }, 600);
         })();
     """.trimIndent()
 }
