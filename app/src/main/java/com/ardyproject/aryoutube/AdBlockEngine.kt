@@ -37,7 +37,22 @@ object AdBlockEngine {
         val host = uri.host?.lowercase() ?: return false
         val full = uri.toString().lowercase()
 
-        if (host.endsWith("googlevideo.com") || host.endsWith("ytimg.com") || host.endsWith("ggpht.com")) {
+        // Never block media / CDN / player infrastructure (black screen if blocked)
+        if (host.endsWith("googlevideo.com") ||
+            host.endsWith("ytimg.com") ||
+            host.endsWith("ggpht.com") ||
+            host.endsWith("youtube.com") ||
+            host.endsWith("youtu.be") ||
+            host.endsWith("yt3.ggpht.com") ||
+            host.endsWith("googleusercontent.com") ||
+            host.contains("googlevideo") ||
+            host.endsWith("gvt1.com") ||
+            host.endsWith("wide-youtube.l.google.com")
+        ) {
+            // Still allow path-based ad endpoints under youtube.com
+            if (host.endsWith("youtube.com") || host.endsWith("youtu.be")) {
+                if (blockedPathKeywords.any { full.contains(it) }) return true
+            }
             return false
         }
 
@@ -100,10 +115,9 @@ object AdBlockEngine {
                     border-radius: 14px !important;
                 }
 
-                #player, #player-container-id, .html5-video-player, video.html5-main-video {
+                /* Do NOT force opacity/visibility on video — breaks player surface on some WebViews */
+                #player, #player-container-id, .html5-video-player {
                     background-color: #000000 !important;
-                    opacity: 1 !important;
-                    visibility: visible !important;
                 }
 
                 ytm-ad-slot-renderer,
@@ -129,11 +143,11 @@ object AdBlockEngine {
             `;
             (document.head || document.documentElement).appendChild(style);
 
-            let savedRate = 1.0;
-            let savedMuted = false;
             let handlingAd = false;
+            let lastSkipAt = 0;
 
             function cleanAdsAndSkip() {
+                // Remove static ad slots only (safe)
                 const adSelectors = [
                     'ytm-ad-slot-renderer',
                     'ytm-promoted-sparkles-web-renderer',
@@ -149,47 +163,58 @@ object AdBlockEngine {
                     });
                 });
 
+                // Click skip buttons only — do NOT seek/mute the main video element
+                // (seeking currentTime / playbackRate=16 is a common cause of permanent black screen)
+                const now = Date.now();
+                if (now - lastSkipAt < 800) return;
                 const skipButtons = document.querySelectorAll(
                     '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-overlay-close-button, button[aria-label*="Skip"], button[aria-label*="Lewati"]'
                 );
-                skipButtons.forEach(btn => {
-                    try {
-                        btn.click();
-                        if (window.AryoutubeBridge) window.AryoutubeBridge.onAdBlocked();
-                    } catch (e) {}
-                });
+                if (skipButtons.length > 0) {
+                    lastSkipAt = now;
+                    skipButtons.forEach(btn => {
+                        try {
+                            btn.click();
+                            if (window.AryoutubeBridge) window.AryoutubeBridge.onAdBlocked();
+                        } catch (e) {}
+                    });
+                }
 
+                // Gentle ad speed-up only while player has explicit ad classes
                 const player = document.querySelector('.html5-video-player');
-                const video = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                const video = document.querySelector('video.html5-main-video');
                 if (player && video) {
                     const isAd = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
                     if (isAd) {
                         if (!handlingAd) {
                             handlingAd = true;
-                            savedRate = video.playbackRate || 1.0;
-                            savedMuted = video.muted;
                             if (window.AryoutubeBridge) window.AryoutubeBridge.onAdBlocked();
                         }
-                        video.muted = true;
-                        video.playbackRate = 16.0;
-                        if (isFinite(video.duration) && video.duration > 0) {
-                            video.currentTime = video.duration;
-                        }
+                        // Only mute + mild speed-up; never force currentTime to duration
+                        try {
+                            if (!video.muted) video.muted = true;
+                            if (video.playbackRate < 8) video.playbackRate = 8;
+                        } catch (e) {}
                     } else if (handlingAd) {
                         handlingAd = false;
-                        video.muted = savedMuted;
-                        video.playbackRate = savedRate;
+                        try {
+                            video.muted = false;
+                            video.playbackRate = 1.0;
+                        } catch (e) {}
                     }
                 }
             }
 
-            Object.defineProperty(document, 'hidden', { get: () => false });
-            Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });
-            document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
+            // Keep page "visible" so background audio works, but do not touch video element lifecycle
+            try {
+                Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+                Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+                document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
+            } catch (e) {}
 
             const observer = new MutationObserver(() => cleanAdsAndSkip());
-            observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
-            setInterval(cleanAdsAndSkip, 350);
+            observer.observe(document.documentElement, { childList: true, subtree: true, attributes: false });
+            setInterval(cleanAdsAndSkip, 600);
         })();
     """.trimIndent()
 }

@@ -136,6 +136,9 @@ class MainActivity : AppCompatActivity() {
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(binding.webView, true)
 
+        // Hardware layer is critical for HTML5 video surface (prevents black screen)
+        binding.webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
         binding.webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -147,9 +150,12 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = false
             displayZoomControls = false
             cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            allowContentAccess = true
+            allowFileAccess = true
+            // Recent Chrome mobile UA — older Chrome/126 often causes YouTube player black screen
             userAgentString =
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         }
 
         binding.webView.addJavascriptInterface(object {
@@ -201,18 +207,23 @@ class MainActivity : AppCompatActivity() {
                 binding.webProgressBar.visibility = View.GONE
                 binding.swipeRefresh.isRefreshing = false
                 view?.evaluateJavascript(AdBlockEngine.INJECTION_SCRIPT, null)
+                // Re-apply hardware layer after page load (some devices reset it)
+                view?.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 dismissLoadingScreen()
             }
         }
 
         binding.webView.webChromeClient = object : WebChromeClient() {
+            // Solid black poster avoids transparent 1x1 which causes black surface on some devices
             override fun getDefaultVideoPoster(): Bitmap {
-                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                return Bitmap.createBitmap(16, 16, Bitmap.Config.RGB_565).also {
+                    it.eraseColor(Color.BLACK)
+                }
             }
 
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 binding.webProgressBar.progress = newProgress
-                if (newProgress >= 40) {
+                if (newProgress >= 50) {
                     view?.evaluateJavascript(AdBlockEngine.INJECTION_SCRIPT, null)
                 }
             }
@@ -224,6 +235,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 customView = view
                 customViewCallback = callback
+                // Disable swipe while fullscreen video is active
+                binding.swipeRefresh.isEnabled = false
                 binding.mainContentLayout.visibility = View.GONE
                 binding.fullscreenContainer.visibility = View.VISIBLE
                 binding.fullscreenContainer.addView(
@@ -242,6 +255,7 @@ class MainActivity : AppCompatActivity() {
                 binding.fullscreenContainer.removeView(customView)
                 binding.fullscreenContainer.visibility = View.GONE
                 binding.mainContentLayout.visibility = View.VISIBLE
+                binding.swipeRefresh.isEnabled = true
                 customViewCallback?.onCustomViewHidden()
                 customView = null
                 customViewCallback = null
