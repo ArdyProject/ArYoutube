@@ -206,6 +206,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.webView.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): Bitmap {
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 binding.webProgressBar.progress = newProgress
                 if (newProgress >= 40) {

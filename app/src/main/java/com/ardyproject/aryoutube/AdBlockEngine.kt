@@ -35,18 +35,16 @@ object AdBlockEngine {
 
     fun isAdRequest(uri: Uri): Boolean {
         val host = uri.host?.lowercase() ?: return false
-        val path = uri.path?.lowercase() ?: ""
         val full = uri.toString().lowercase()
+
+        if (host.endsWith("googlevideo.com") || host.endsWith("ytimg.com") || host.endsWith("ggpht.com")) {
+            return false
+        }
 
         if (blockedHosts.any { host == it || host.endsWith(".$it") }) {
             return true
         }
         if (blockedPathKeywords.any { full.contains(it) }) {
-            return true
-        }
-        if ((host.contains("youtube.com") || host.contains("googlevideo.com")) &&
-            (path.contains("adformat") || full.contains("&ctier=l") || full.contains("oad="))
-        ) {
             return true
         }
         return false
@@ -100,6 +98,12 @@ object AdBlockEngine {
                 ytm-thumbnail-cover,
                 .video-thumbnail-img {
                     border-radius: 14px !important;
+                }
+
+                #player, #player-container-id, .html5-video-player, video.html5-main-video {
+                    background-color: #000000 !important;
+                    opacity: 1 !important;
+                    visibility: visible !important;
                 }
 
                 ytm-ad-slot-renderer,
