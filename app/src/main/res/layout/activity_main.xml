@@ -265,11 +265,36 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent">
 
-                <com.ardyproject.aryoutube.BackgroundAudioWebView
-                    android:id="@+id/webView"
+                <FrameLayout
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:background="@color/bg_obsidian" />
+                    android:layout_height="match_parent">
+
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/rvVideos"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:clipToPadding="false"
+                        android:paddingBottom="80dp"
+                        android:background="@color/bg_obsidian" />
+
+                    <ProgressBar
+                        android:id="@+id/listLoading"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_gravity="center"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/tvListError"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:gravity="center"
+                        android:padding="24dp"
+                        android:textColor="#8B93A7"
+                        android:textSize="14sp"
+                        android:visibility="gone" />
+                </FrameLayout>
             </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
             <LinearLayout

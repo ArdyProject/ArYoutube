@@ -2,29 +2,37 @@ package com.ardyproject.aryoutube
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-/**
- * Minimal Piped API client — streams without YouTube ads.
- * Docs: https://docs.piped.video/docs/api-documentation/
- */
 object PipedClient {
 
-    // Public API instances (fallback order)
     private val API_BASES = listOf(
-        "https://pipedapi.kavin.rocks",
-        "https://pipedapi.leptons.xyz",
+        "https://pipedapi.ducks.party",
+        "https://api.piped.private.coffee",
         "https://pipedapi.adminforge.de",
-        "https://pipedapi.nosebs.ru",
-        "https://api.piped.private.coffee"
+        "https://pipedapi.leptons.xyz",
+        "https://pipedapi.kavin.rocks",
+        "https://pipedapi.owo.si"
     )
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    data class VideoItem(
+        val videoId: String,
+        val title: String,
+        val uploader: String,
+        val thumbnailUrl: String,
+        val uploadedDate: String,
+        val views: Long,
+        val duration: Long,
+        val isShort: Boolean
+    )
 
     data class StreamInfo(
         val title: String,
@@ -33,7 +41,6 @@ object PipedClient {
         val duration: Long,
         val hls: String?,
         val dash: String?,
-        /** Best progressive / muxed URL if available */
         val progressiveUrl: String?,
         val videoOnlyUrl: String?,
         val audioOnlyUrl: String?,
@@ -48,9 +55,8 @@ object PipedClient {
             Regex("""youtu\.be/([a-zA-Z0-9_-]{11})"""),
             Regex("""/shorts/([a-zA-Z0-9_-]{11})"""),
             Regex("""/embed/([a-zA-Z0-9_-]{11})"""),
-            Regex("""/watch/([a-zA-Z0-9_-]{11})"""),
-            Regex("""piped\.[^/]+/watch\?v=([a-zA-Z0-9_-]{11})"""),
-            Regex("""/watch\?v=([a-zA-Z0-9_-]{11})""")
+            Regex("""/watch\?v=([a-zA-Z0-9_-]{11})"""),
+            Regex("""/watch/([a-zA-Z0-9_-]{11})""")
         )
         for (p in patterns) {
             p.find(s)?.groupValues?.getOrNull(1)?.let { return it }
@@ -58,33 +64,84 @@ object PipedClient {
         return null
     }
 
+    fun search(query: String, filter: String = "all"): List<VideoItem> {
+        val q = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        return fetchItemList("/search?q=$q&filter=$filter")
+    }
+
+    fun trending(region: String = "ID"): List<VideoItem> {
+        return fetchItemList("/trending?region=$region")
+    }
+
     fun fetchStreams(videoId: String): StreamInfo {
         var lastError: Exception? = null
         for (base in API_BASES) {
             try {
-                return fetchStreamsFrom(base, videoId)
+                return parseStreamInfo(getJsonObject(base, "/streams/$videoId"))
             } catch (e: Exception) {
                 lastError = e
             }
         }
-        throw lastError ?: IllegalStateException("All Piped instances failed")
+        throw lastError ?: IllegalStateException("Semua instance Piped gagal")
     }
 
-    private fun fetchStreamsFrom(base: String, videoId: String): StreamInfo {
+    private fun fetchItemList(path: String): List<VideoItem> {
+        var lastError: Exception? = null
+        for (base in API_BASES) {
+            try {
+                val list = mutableListOf<VideoItem>()
+                val body = getRaw(base, path).trim()
+                val arr: JSONArray = when {
+                    body.startsWith("[") -> JSONArray(body)
+                    else -> {
+                        val obj = JSONObject(body)
+                        obj.optJSONArray("items") ?: JSONArray()
+                    }
+                }
+                for (i in 0 until arr.length()) {
+                    parseVideoItem(arr.getJSONObject(i))?.let { list.add(it) }
+                }
+                if (list.isNotEmpty()) return list
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("Piped API kosong / gagal")
+    }
+
+    private fun getRaw(base: String, path: String): String {
         val req = Request.Builder()
-            .url("$base/streams/$videoId")
+            .url("$base$path")
             .header("User-Agent", "Aryoutube/2.0 (Android)")
             .header("Accept", "application/json")
             .get()
             .build()
         http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Piped HTTP ${resp.code} from $base")
-            }
-            val body = resp.body?.string() ?: throw IllegalStateException("Empty body")
-            val json = JSONObject(body)
-            return parseStreamInfo(json)
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} dari $base")
+            return resp.body?.string() ?: throw IllegalStateException("Empty body")
         }
+    }
+
+    private fun getJsonObject(base: String, path: String): JSONObject {
+        val body = getRaw(base, path).trim()
+        return JSONObject(body)
+    }
+
+    private fun parseVideoItem(obj: JSONObject): VideoItem? {
+        val type = obj.optString("type", "stream")
+        if (type == "channel" || type == "playlist") return null
+        val url = obj.optString("url", obj.optString("id", ""))
+        val id = extractVideoId(url) ?: extractVideoId(obj.optString("id", "")) ?: return null
+        return VideoItem(
+            videoId = id,
+            title = obj.optString("title", "Video"),
+            uploader = obj.optString("uploaderName", obj.optString("uploader", "")),
+            thumbnailUrl = obj.optString("thumbnail", obj.optString("thumbnailUrl", "")),
+            uploadedDate = obj.optString("uploadedDate", ""),
+            views = obj.optLong("views", 0),
+            duration = obj.optLong("duration", 0),
+            isShort = obj.optBoolean("isShort", false)
+        )
     }
 
     private fun parseStreamInfo(json: JSONObject): StreamInfo {
@@ -103,20 +160,18 @@ object PipedClient {
 
         val videoStreams = json.optJSONArray("videoStreams")
         if (videoStreams != null) {
-            // Prefer muxed (videoOnly == false), highest quality
-            val muxed = mutableListOf<Triple<Int, String, String>>() // height, url, quality
+            val muxed = mutableListOf<Triple<Int, String, String>>()
             val onlyVideo = mutableListOf<Triple<Int, String, String>>()
             for (i in 0 until videoStreams.length()) {
                 val s = videoStreams.getJSONObject(i)
-                val url = s.optString("url")
-                if (url.isBlank()) continue
+                val streamUrl = s.optString("url")
+                if (streamUrl.isBlank()) continue
                 val height = s.optInt("height", 0)
                 val quality = s.optString("quality", "${height}p")
-                val isVideoOnly = s.optBoolean("videoOnly", true)
-                if (isVideoOnly) {
-                    onlyVideo.add(Triple(height, url, quality))
+                if (s.optBoolean("videoOnly", true)) {
+                    onlyVideo.add(Triple(height, streamUrl, quality))
                 } else {
-                    muxed.add(Triple(height, url, quality))
+                    muxed.add(Triple(height, streamUrl, quality))
                 }
             }
             muxed.maxByOrNull { it.first }?.let {
@@ -134,11 +189,11 @@ object PipedClient {
             var bestBitrate = -1
             for (i in 0 until audioStreams.length()) {
                 val s = audioStreams.getJSONObject(i)
-                val url = s.optString("url")
+                val streamUrl = s.optString("url")
                 val br = s.optInt("bitrate", 0)
-                if (url.isNotBlank() && br >= bestBitrate) {
+                if (streamUrl.isNotBlank() && br >= bestBitrate) {
                     bestBitrate = br
-                    audioOnly = url
+                    audioOnly = streamUrl
                 }
             }
         }
@@ -163,5 +218,24 @@ object PipedClient {
             audioOnlyUrl = audioOnly,
             qualityLabel = label
         )
+    }
+
+    fun formatDuration(seconds: Long): String {
+        if (seconds <= 0) return ""
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = seconds % 60
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, s)
+        else String.format("%d:%02d", m, s)
+    }
+
+    fun formatViews(v: Long): String {
+        if (v <= 0) return ""
+        return when {
+            v >= 1_000_000_000 -> String.format("%.1fB views", v / 1_000_000_000.0)
+            v >= 1_000_000 -> String.format("%.1fM views", v / 1_000_000.0)
+            v >= 1_000 -> String.format("%.1fK views", v / 1_000.0)
+            else -> "$v views"
+        }
     }
 }
